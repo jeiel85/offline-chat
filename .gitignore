@@ -1,6 +1,7 @@
 *.iml
 .gradle
 .kotlin
+.codegraph/
 /local.properties
 /.idea/caches
 /.idea/libraries
@@ -15,4 +16,8 @@
 .cxx
 local.properties
 .env
+*.jks
+*.keystore
 debug.keystore
+google-services.json
+app/google-services.json

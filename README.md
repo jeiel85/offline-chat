@@ -1,21 +1,78 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+<p align="center">
+  <img src="docs/assets/offline-mesh-hero-readme.webp" alt="Three phones connected through an encrypted local mesh relay" width="1200">
+</p>
 
-# Run and deploy your AI Studio app
+# Offline Mesh Chat
 
-This contains everything you need to run your app locally.
+Offline Mesh Chat is an Android local-first chat prototype for secure communication when the internet is unavailable. It uses Wi-Fi local network discovery, a local TCP socket transport, Room persistence, and hybrid RSA plus AES-GCM encryption for end-to-end message payloads.
 
-View your app in AI Studio: https://ai.studio/apps/32d098e3-1a48-4e4d-8f2b-f5a11e0b9eaa
+[Landing page](https://jeiel85.github.io/offline-chat/) - [Source](https://github.com/jeiel85/offline-chat)
 
-## Run Locally
+## What Works
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+- Local peer discovery with Android NSD over Wi-Fi
+- Local TCP socket server with peer-to-peer packet exchange
+- End-to-end encrypted payloads using RSA key exchange and AES-GCM message encryption
+- Local Room database for peers, encrypted payload metadata, message state, and search
+- Multi-hop relay simulation that demonstrates A to B to C message forwarding
+- Runtime permission flow for Wi-Fi, nearby device, location, and Bluetooth permissions
+- Jetpack Compose interface for chats, local search, network status, and simulation tools
 
+## What This Is Not
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+- No Gemini, Firebase AI, cloud API, or hosted backend is required
+- No AI Studio runtime metadata is part of the app
+- No production Play Store signing key is included
+
+## Build
+
+Requirements:
+
+- JDK 17
+- Android SDK with API 36 or newer
+
+```bash
+./gradlew assembleDebug
+```
+
+The debug APK is written to:
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+Run unit-test tasks:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+## Smoke-Tested Locally
+
+This cleanup was measured on an Android API 36 emulator:
+
+- `./gradlew assembleDebug` completed successfully
+- `./gradlew testDebugUnitTest` completed successfully, with no source tests present
+- `app-debug.apk` installed successfully
+- `io.github.jeiel85.offlinechat/.MainActivity` launched successfully
+- Runtime permissions were granted and the main Compose screen rendered
+- Logcat showed NSD startup, RSA key generation, local TCP server startup, multicast lock acquisition, and self-discovery skip with no `FATAL EXCEPTION`
+
+## Repository Status
+
+The project has been cleaned for a public repository:
+
+- Package and application ID: `io.github.jeiel85.offlinechat`
+- App label: `Offline Mesh Chat`
+- Generated AI Studio files removed
+- Unused cloud and Gemini dependencies removed
+- Gradle wrapper added for reproducible builds
+- GitHub Pages landing site lives in `docs/`
+
+## Security Notes
+
+This is a prototype. Do not treat it as audited secure messenger software. The app demonstrates local discovery, local transport, and encrypted payload handling, but production use would still need formal cryptographic review, transport hardening, permission UX review, threat modeling, and multi-device integration testing.
+
+## License
+
+No license has been selected yet. Add one before accepting external contributions.

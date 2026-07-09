@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Offline Mesh Chat</title>
+    <meta
+      name="description"
+      content="Offline Mesh Chat is an Android local-first chat prototype with Wi-Fi local discovery, encrypted peer-to-peer messaging, and multi-hop relay simulation."
+    >
+    <meta name="theme-color" content="#090d0c">
+    <meta property="og:title" content="Offline Mesh Chat">
+    <meta
+      property="og:description"
+      content="An Android local-first mesh chat prototype for secure communication when the internet is unavailable."
+    >
+    <meta property="og:type" content="website">
+    <meta property="og:image" content="assets/offline-mesh-hero.png">
+    <link rel="preload" as="image" href="assets/offline-mesh-hero.webp" type="image/webp" fetchpriority="high">
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="site-hero" id="top">
+      <picture class="hero-visual" aria-hidden="true">
+        <source srcset="assets/offline-mesh-hero.webp" type="image/webp">
+        <img
+          src="assets/offline-mesh-hero.png"
+          alt=""
+          width="1672"
+          height="941"
+          decoding="sync"
+          fetchpriority="high"
+        >
+      </picture>
+      <div class="hero-overlay" aria-hidden="true"></div>
+
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a class="brand-mark" href="#top" aria-label="Offline Mesh Chat home">
+          <svg viewBox="0 0 24 24" role="img" aria-hidden="true">
+            <path d="M7 12.5 12 4l5 8.5-5 7.5-5-7.5Z"></path>
+            <path d="M7 12.5h10M12 4v16"></path>
+          </svg>
+          <span>Offline Mesh Chat</span>
+        </a>
+        <div class="nav-links">
+          <a href="#build">Build</a>
+          <a href="#verification">Verification</a>
+          <a href="https://github.com/jeiel85/offline-chat">GitHub</a>
+        </div>
+      </nav>
+
+      <div class="hero-content">
+        <p class="eyebrow">Android local-first messenger</p>
+        <h1>Offline Mesh Chat</h1>
+        <p class="hero-copy">
+          Secure local messaging for moments when the internet is gone. Discover peers on Wi-Fi, exchange encrypted payloads, and test relay behavior from a single Android app.
+        </p>
+        <div class="hero-actions" aria-label="Primary actions">
+          <a class="button button-primary" href="https://github.com/jeiel85/offline-chat">
+            View Source
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 17 17 7M9 7h8v8"></path>
+            </svg>
+          </a>
+          <a class="button button-secondary" href="#build">Build Locally</a>
+        </div>
+      </div>
+
+      <dl class="hero-status" aria-label="Project facts">
+        <div>
+          <dt>Transport</dt>
+          <dd>Wi-Fi NSD + TCP</dd>
+        </div>
+        <div>
+          <dt>Crypto</dt>
+          <dd>RSA + AES-GCM</dd>
+        </div>
+        <div>
+          <dt>UI</dt>
+          <dd>Jetpack Compose</dd>
+        </div>
+      </dl>
+    </header>
+
+    <main>
+      <section class="proof-band" aria-label="Measured app status">
+        <div class="proof-inner">
+          <p>Measured on Android API 36 emulator</p>
+          <span>Debug APK built</span>
+          <span>Installed and launched</span>
+          <span>No fatal runtime exception</span>
+        </div>
+      </section>
+
+      <section class="section-grid" id="features">
+        <div class="section-lead">
+          <p class="eyebrow">Local network stack</p>
+          <h2>Built around the network you still have.</h2>
+        </div>
+        <div class="card-grid">
+          <article class="signal-card">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 16.5c4.9-4.7 11.1-4.7 16 0"></path>
+              <path d="M8 19.5c2.5-2.2 5.5-2.2 8 0"></path>
+              <path d="M12 22h.01"></path>
+            </svg>
+            <h3>Peer discovery</h3>
+            <p>Android NSD advertises the local service and resolves peers on the same Wi-Fi network.</p>
+          </article>
+          <article class="signal-card">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 11V8a6 6 0 1 1 12 0v3"></path>
+              <path d="M5 11h14v9H5z"></path>
+              <path d="M12 15v2"></path>
+            </svg>
+            <h3>Encrypted payloads</h3>
+            <p>Messages are wrapped with hybrid encryption before they move through the local socket path.</p>
+          </article>
+          <article class="signal-card">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12h5"></path>
+              <path d="M15 12h5"></path>
+              <path d="M9 7h6v10H9z"></path>
+              <path d="M12 7V4M12 20v-3"></path>
+            </svg>
+            <h3>Relay simulation</h3>
+            <p>A built-in A to B to C scenario shows how a middle device can relay without reading the message.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="split-section" id="build">
+        <div>
+          <p class="eyebrow">Public repo ready</p>
+          <h2>No cloud runtime, no AI Studio residue.</h2>
+          <p>
+            The repository now uses a real package ID, a Gradle wrapper, trimmed Android dependencies, and a README that describes the actual offline mesh app.
+          </p>
+        </div>
+        <div class="command-panel" aria-label="Build commands">
+          <p>Build the debug APK</p>
+          <pre><code>./gradlew assembleDebug</code></pre>
+          <p>Run unit-test tasks</p>
+          <pre><code>./gradlew testDebugUnitTest</code></pre>
+        </div>
+      </section>
+
+      <section class="verification-section" id="verification">
+        <div class="section-lead narrow">
+          <p class="eyebrow">Smoke verification</p>
+          <h2>Observed running, not just compiling.</h2>
+          <p>
+            The debug APK was installed on an API 36 emulator, permissions were granted, and the Compose app rendered its local network dashboard.
+          </p>
+        </div>
+        <div class="timeline">
+          <article>
+            <span>01</span>
+            <h3>APK built</h3>
+            <p>Gradle assembled <code>app-debug.apk</code> with the new public package ID.</p>
+          </article>
+          <article>
+            <span>02</span>
+            <h3>App launched</h3>
+            <p>The emulator resumed <code>io.github.jeiel85.offlinechat/.MainActivity</code> after runtime permissions were granted.</p>
+          </article>
+          <article>
+            <span>03</span>
+            <h3>Local stack started</h3>
+            <p>Logcat reported RSA key generation, TCP server startup, multicast lock acquisition, and NSD service registration.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="closing-cta">
+        <p class="eyebrow">Android prototype</p>
+        <h2>Take it into the field, then harden it.</h2>
+        <p>
+          The current build is ready for public inspection and local smoke testing. Production messaging would still need formal crypto review, threat modeling, and multi-device field tests.
+        </p>
+        <a class="button button-primary" href="https://github.com/jeiel85/offline-chat">
+          Open Repository
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 17 17 7M9 7h8v8"></path>
+          </svg>
+        </a>
+      </section>
+    </main>
+  </body>
+</html>

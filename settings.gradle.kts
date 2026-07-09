@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Offline Chat"
+rootProject.name = "Offline Mesh Chat"
 
 include(":app")

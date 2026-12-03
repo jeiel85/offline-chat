@@ -959,8 +959,7 @@ class NsdChatManager(
                     socket.connect(java.net.InetSocketAddress(host, port), 3000) // 3-second connection timeout
                     val writer = PrintWriter(java.io.OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), false)
                     writer.print(line)
-                    writer.print('
-')
+                    writer.print('\n')
                     writer.flush()
                     if (writer.checkError()) throw java.io.IOException("Socket write failed")
                 }

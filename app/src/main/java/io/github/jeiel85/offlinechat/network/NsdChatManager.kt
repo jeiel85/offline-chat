@@ -18,8 +18,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.net.ServerSocket
 import java.net.Socket
@@ -34,6 +32,7 @@ class NsdChatManager(
 ) {
     private val tag = "NsdChatManager"
     private val serviceType = "_offlinechat._tcp."
+    @Volatile
     private var serviceName = "Device_$myId"
 
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -204,60 +203,84 @@ class NsdChatManager(
 
     private fun handleIncomingSocket(socket: Socket) {
         scope.launch {
-            try {
-                socket.soTimeout = 5000 // 5-second read timeout to prevent thread blocking
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                val rawLine = reader.readLine() ?: return@launch
-                socket.close()
+            val rawLine = try {
+                socket.use {
+                    it.soTimeout = 5000 // 5-second read timeout to prevent thread blocking
+                    // Bounded read: a peer that never sends '\n' cannot grow our buffer without limit.
+                    readBoundedLine(it.getInputStream().buffered())
+                }
+            } catch (e: Exception) {
+                addLog("Error reading incoming connection: ${e.message}")
+                return@launch
+            } ?: return@launch // Empty connection (e.g. a peer's reachability ping)
 
-                val packet = SocketPacket.fromJson(rawLine)
+            val packet = try {
+                SocketPacket.fromJson(rawLine)
+            } catch (e: MalformedPacketException) {
+                addLog("Dropped malformed packet: ${e.message}")
+                return@launch
+            }
+            try {
                 processPacket(packet)
             } catch (e: Exception) {
-                addLog("Error handling incoming connection: ${e.message}")
-            } finally {
-                try {
-                    if (!socket.isClosed) socket.close()
-                } catch (ex: Exception) {
-                    // Ignore
-                }
+                addLog("Error processing '${packet.type}' packet: ${e.message}")
+                Log.e(tag, "Error processing packet", e)
             }
         }
     }
 
     private suspend fun processPacket(packet: SocketPacket) {
         withContext(Dispatchers.IO) {
-            // Check if the packet is meant for another recipient (mesh routing relay)
-            if (packet.recipientId.isNotEmpty() && packet.recipientId != myId) {
-                when (relayBatteryMode) {
-                    "POWER_SAVE" -> {
-                        addLog("[Mesh Relay] 🔋 [배터리 초절전 모드] 백그라운드 중계가 완전히 차단되어 포워딩 요청을 거부했습니다.")
-                    }
-                    "BALANCED" -> {
-                        addLog("[Mesh Relay] 🔋 [배터리 균형 조정 모드] 기기 휴식을 위해 1.5초 지연 후 백그라운드 중계를 포워딩합니다...")
-                        delay(1500)
-                        val success = sendPacket(packet.recipientId, packet)
-                        if (success) {
-                            addLog("[Mesh Relay] Packet successfully forwarded in background to final recipient '${packet.recipientId}'!")
-                        } else {
-                            addLog("[Mesh Relay] Forwarding failed: Destination recipient '${packet.recipientId}' is unreachable.")
-                        }
-                    }
-                    else -> {
-                        addLog("[Mesh Relay] ⚡ [고성능 중계 모드] 즉시 백그라운드 중계를 포워딩합니다...")
-                        val success = sendPacket(packet.recipientId, packet)
-                        if (success) {
-                            addLog("[Mesh Relay] Packet successfully forwarded in background to final recipient '${packet.recipientId}'!")
-                        } else {
-                            addLog("[Mesh Relay] Forwarding failed: Destination recipient '${packet.recipientId}' is unreachable.")
-                        }
-                    }
+            // Peers that found us through NSD address us by the id derived from our service name.
+            val localIds = setOf(myId, nsdPeerId(serviceName))
+            when (PacketPolicy.route(packet, localIds)) {
+                PacketPolicy.Route.DROP_INVALID -> {
+                    addLog("Dropped packet without type or sender.")
+                    return@withContext
                 }
+                PacketPolicy.Route.DROP_OWN -> {
+                    addLog("[Mesh Relay] Dropped our own packet that looped back through a relay.")
+                    return@withContext
+                }
+                PacketPolicy.Route.DROP_TTL_EXPIRED -> {
+                    addLog("[Mesh Relay] Dropped packet for '${packet.recipientId}': relay hop limit reached.")
+                    return@withContext
+                }
+                PacketPolicy.Route.RELAY -> {
+                    relayPacket(packet.forwarded())
+                    return@withContext
+                }
+                PacketPolicy.Route.DELIVER_LOCAL -> Unit
+            }
+
+            if (PacketPolicy.requiresMessageId(packet.type) && packet.messageId.isBlank()) {
+                addLog("Dropped '${packet.type}' packet without a message id.")
                 return@withContext
             }
 
             when (packet.type) {
                 "KEY_EXCHANGE" -> {
                     addLog("Received public key from peer '${packet.senderName}'")
+                    // Read the stored peer BEFORE writing, so the reply decision sees the old state.
+                    val existingPeer = repository.getPeerById(packet.senderId)
+                    when (PacketPolicy.keyExchangeDecision(existingPeer?.publicKeyPem, packet.encryptedData)) {
+                        PacketPolicy.KeyDecision.REJECT_BLANK -> {
+                            addLog("Rejected key exchange from '${packet.senderName}': empty public key.")
+                            return@withContext
+                        }
+                        PacketPolicy.KeyDecision.REJECT_CHANGED -> {
+                            addLog("SECURITY: '${packet.senderName}' (${packet.senderId}) sent a different public key than the one on record. Rejected. Delete the contact to pair again if the device was reset.")
+                            return@withContext
+                        }
+                        PacketPolicy.KeyDecision.STORE -> Unit
+                    }
+                    try {
+                        // Reject keys we cannot parse instead of storing them and failing on every send.
+                        EncryptionManager.pemToPublicKey(packet.encryptedData)
+                    } catch (e: Exception) {
+                        addLog("Rejected key exchange from '${packet.senderName}': invalid public key.")
+                        return@withContext
+                    }
                     val peer = PeerEntity(
                         id = packet.senderId,
                         displayName = packet.senderName,
@@ -268,120 +291,151 @@ class NsdChatManager(
                     repository.insertPeer(peer)
                     addLog("E2EE Connection established with '${packet.senderName}'")
 
-                    // Automatically reply with our Public Key if we don't have them connected yet
-                    val existingPeer = repository.getPeerById(packet.senderId)
-                    if (existingPeer == null || existingPeer.connectionStatus != "CONNECTED") {
+                    // Automatically reply with our Public Key if we didn't have their key yet
+                    if (existingPeer == null || existingPeer.publicKeyPem.isBlank() || existingPeer.connectionStatus != "CONNECTED") {
                         sendPublicKeyDirect(packet.senderId)
                     }
                 }
                 "CHAT_MESSAGE" -> {
                     addLog("Received encrypted message package from '${packet.senderName}'")
-                    try {
-                        val encryptedPayload = io.github.jeiel85.offlinechat.security.EncryptedPayload(
-                            encryptedData = packet.encryptedData,
-                            encryptedAesKey = packet.encryptedAesKey,
-                            iv = packet.iv
-                        )
-                        // Decrypt using our Private Key (Web Crypto API compliant RSA-OAEP, with PKCS1 as fallback)
-                        val decryptedText = try {
-                            EncryptionManager.decryptWebCrypto(encryptedPayload, myPrivateKeyPem)
-                        } catch (e: Exception) {
-                            EncryptionManager.decrypt(encryptedPayload, myPrivateKeyPem)
-                        }
-                        addLog("E2EE: Message decrypted successfully: \"$decryptedText\"")
-
-                        val isChatActive = activeChatId == packet.senderId
-                        val msgStatus = if (isChatActive) "READ" else "DELIVERED"
-
-                        val msg = MessageEntity(
-                            id = packet.messageId,
-                            chatId = packet.senderId,
-                            senderId = packet.senderId,
-                            encryptedData = packet.encryptedData,
-                            encryptedAesKey = packet.encryptedAesKey,
-                            iv = packet.iv,
-                            decryptedText = decryptedText,
-                            timestamp = System.currentTimeMillis(),
-                            status = msgStatus,
-                            isIncoming = true
-                        )
-                        repository.insertMessage(msg)
-
-                        // Send "DELIVERED" receipt back to peer
-                        sendReceipt(packet.senderId, packet.messageId, "DELIVERED")
-
-                        // If user is currently in this chat, automatically transmit READ receipt (ACK) as well
-                        if (isChatActive) {
-                            sendReceipt(packet.senderId, packet.messageId, "READ")
-                            addLog("Automatically sent READ status notification (ACK) back to '${packet.senderName}'")
-                        }
+                    if (!PacketPolicy.canStoreIncomingMessage(repository.getMessageById(packet.messageId) != null)) {
+                        addLog("Ignored message ${packet.messageId.take(8)}...: id already exists (duplicate or replay).")
+                        return@withContext
+                    }
+                    val decryptedText = try {
+                        decryptIncoming(packet)
                     } catch (e: Exception) {
                         addLog("E2EE: Decryption failed! Verification signature mismatch: ${e.message}")
+                        return@withContext
+                    }
+                    addLog("E2EE: Message decrypted successfully (${decryptedText.length} chars).")
+
+                    val isChatActive = activeChatId == packet.senderId
+                    val msgStatus = if (isChatActive) "READ" else "DELIVERED"
+
+                    val msg = MessageEntity(
+                        id = packet.messageId,
+                        chatId = packet.senderId,
+                        senderId = packet.senderId,
+                        encryptedData = packet.encryptedData,
+                        encryptedAesKey = packet.encryptedAesKey,
+                        iv = packet.iv,
+                        decryptedText = decryptedText,
+                        timestamp = System.currentTimeMillis(),
+                        status = msgStatus,
+                        isIncoming = true
+                    )
+                    repository.insertMessage(msg)
+
+                    // Send "DELIVERED" receipt back to peer
+                    sendReceipt(packet.senderId, packet.messageId, "DELIVERED")
+
+                    // If user is currently in this chat, automatically transmit READ receipt (ACK) as well
+                    if (isChatActive) {
+                        sendReceipt(packet.senderId, packet.messageId, "READ")
+                        addLog("Automatically sent READ status notification (ACK) back to '${packet.senderName}'")
                     }
                 }
                 "RECEIPT" -> {
-                    addLog("Received '${packet.status}' receipt for message: ${packet.messageId.take(8)}...")
-                    repository.updateMessageStatus(packet.messageId, packet.status)
+                    val target = repository.getMessageById(packet.messageId)
+                    if (PacketPolicy.canApplyReceipt(target?.chatId, target?.isIncoming, packet.senderId, packet.status)) {
+                        addLog("Received '${packet.status}' receipt for message: ${packet.messageId.take(8)}...")
+                        repository.updateMessageStatus(packet.messageId, packet.status)
+                    } else {
+                        addLog("Ignored '${packet.status}' receipt from '${packet.senderId}' for a message outside that chat.")
+                    }
                 }
                 "TYPING" -> {
                     val isTyping = packet.status == "TYPING"
                     _typingStates.value = _typingStates.value + (packet.senderId to isTyping)
                 }
-                "REACTION" -> {
-                    addLog("Received reaction '${packet.status}' for message ${packet.messageId.take(8)}...")
-                    repository.updateMessageReaction(packet.messageId, packet.status.ifEmpty { null })
+                "REACTION", "GROUP_REACTION" -> {
+                    val isGroup = packet.type == "GROUP_REACTION"
+                    val target = repository.getMessageById(packet.messageId)
+                    if (PacketPolicy.canApplyReaction(target?.chatId, packet.senderId, isGroup)) {
+                        addLog("Received reaction '${packet.status}' from '${packet.senderName}' for message ${packet.messageId.take(8)}...")
+                        repository.updateMessageReaction(packet.messageId, packet.status.ifEmpty { null })
+                    } else {
+                        addLog("Ignored reaction from '${packet.senderId}' for a message outside that chat.")
+                    }
                 }
                 "GROUP_CHAT" -> {
                     addLog("Received encrypted GROUP chat message from '${packet.senderName}'")
-                    try {
-                        val encryptedPayload = io.github.jeiel85.offlinechat.security.EncryptedPayload(
-                            encryptedData = packet.encryptedData,
-                            encryptedAesKey = packet.encryptedAesKey,
-                            iv = packet.iv
-                        )
-                        // Decrypt using our Private Key (Web Crypto API compliant RSA-OAEP, with PKCS1 as fallback)
-                        val decryptedText = try {
-                            EncryptionManager.decryptWebCrypto(encryptedPayload, myPrivateKeyPem)
-                        } catch (e: Exception) {
-                            EncryptionManager.decrypt(encryptedPayload, myPrivateKeyPem)
-                        }
-                        addLog("Group E2EE: Message decrypted successfully: \"$decryptedText\"")
-
-                        // Ensure the sender is in our database so we have their name/avatar
-                        val senderPeer = repository.getPeerById(packet.senderId)
-                        if (senderPeer == null) {
-                            val newPeer = PeerEntity(
-                                id = packet.senderId,
-                                displayName = packet.senderName,
-                                publicKeyPem = "",
-                                connectionStatus = "CONNECTED",
-                                lastSeen = System.currentTimeMillis()
-                            )
-                            repository.insertPeer(newPeer)
-                        }
-
-                        val msg = MessageEntity(
-                            id = packet.messageId,
-                            chatId = "group_chat",
-                            senderId = packet.senderId,
-                            encryptedData = packet.encryptedData,
-                            encryptedAesKey = packet.encryptedAesKey,
-                            iv = packet.iv,
-                            decryptedText = decryptedText,
-                            timestamp = System.currentTimeMillis(),
-                            status = "SENT", // Group messages don't need individual receipts
-                            isIncoming = true
-                        )
-                        repository.insertMessage(msg)
+                    if (!PacketPolicy.canStoreIncomingMessage(repository.getMessageById(packet.messageId) != null)) {
+                        addLog("Ignored group message ${packet.messageId.take(8)}...: id already exists (duplicate or replay).")
+                        return@withContext
+                    }
+                    val decryptedText = try {
+                        decryptIncoming(packet)
                     } catch (e: Exception) {
                         addLog("Group E2EE decryption error: ${e.message}")
+                        return@withContext
                     }
+                    addLog("Group E2EE: Message decrypted successfully (${decryptedText.length} chars).")
+
+                    // Ensure the sender is in our database so we have their name/avatar
+                    val senderPeer = repository.getPeerById(packet.senderId)
+                    if (senderPeer == null) {
+                        val newPeer = PeerEntity(
+                            id = packet.senderId,
+                            displayName = packet.senderName,
+                            publicKeyPem = "",
+                            connectionStatus = "CONNECTED",
+                            lastSeen = System.currentTimeMillis()
+                        )
+                        repository.insertPeer(newPeer)
+                    }
+
+                    val msg = MessageEntity(
+                        id = packet.messageId,
+                        chatId = PacketPolicy.GROUP_CHAT_ID,
+                        senderId = packet.senderId,
+                        encryptedData = packet.encryptedData,
+                        encryptedAesKey = packet.encryptedAesKey,
+                        iv = packet.iv,
+                        decryptedText = decryptedText,
+                        timestamp = System.currentTimeMillis(),
+                        status = "SENT", // Group messages don't need individual receipts
+                        isIncoming = true
+                    )
+                    repository.insertMessage(msg)
                 }
-                "GROUP_REACTION" -> {
-                    addLog("Received Group reaction '${packet.status}' from '${packet.senderName}'")
-                    repository.updateMessageReaction(packet.messageId, packet.status.ifEmpty { null })
-                }
+                else -> addLog("Ignored packet of unknown type '${packet.type.take(32)}'.")
             }
+        }
+    }
+
+    /** Decrypts with RSA-OAEP (Web Crypto compatible), falling back to legacy PKCS#1 padding. */
+    private fun decryptIncoming(packet: SocketPacket): String {
+        val encryptedPayload = io.github.jeiel85.offlinechat.security.EncryptedPayload(
+            encryptedData = packet.encryptedData,
+            encryptedAesKey = packet.encryptedAesKey,
+            iv = packet.iv
+        )
+        return try {
+            EncryptionManager.decryptWebCrypto(encryptedPayload, myPrivateKeyPem)
+        } catch (e: Exception) {
+            EncryptionManager.decrypt(encryptedPayload, myPrivateKeyPem)
+        }
+    }
+
+    private suspend fun relayPacket(packet: SocketPacket) {
+        when (relayBatteryMode) {
+            "POWER_SAVE" -> {
+                addLog("[Mesh Relay] 🔋 [배터리 초절전 모드] 백그라운드 중계가 완전히 차단되어 포워딩 요청을 거부했습니다.")
+                return
+            }
+            "BALANCED" -> {
+                addLog("[Mesh Relay] 🔋 [배터리 균형 조정 모드] 기기 휴식을 위해 1.5초 지연 후 백그라운드 중계를 포워딩합니다...")
+                delay(1500)
+            }
+            else -> addLog("[Mesh Relay] ⚡ [고성능 중계 모드] 즉시 백그라운드 중계를 포워딩합니다...")
+        }
+        val success = sendPacket(packet.recipientId, packet)
+        if (success) {
+            addLog("[Mesh Relay] Packet successfully forwarded in background to final recipient '${packet.recipientId}'!")
+        } else {
+            addLog("[Mesh Relay] Forwarding failed: Destination recipient '${packet.recipientId}' is unreachable.")
         }
     }
 
@@ -485,7 +539,7 @@ class NsdChatManager(
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 addLog("Service lost: ${serviceInfo.serviceName}")
-                val peerIdFromHash = "peer_${serviceInfo.serviceName.hashCode()}"
+                val peerIdFromHash = nsdPeerId(serviceInfo.serviceName)
                 scope.launch {
                     try {
                         val directPeer = repository.getPeerById(peerIdFromHash)
@@ -558,7 +612,7 @@ class NsdChatManager(
             override fun onServiceResolved(info: NsdServiceInfo) {
                 val host = info.host.hostAddress ?: "127.0.0.1"
                 val port = info.port
-                val peerId = "peer_${info.serviceName.hashCode()}"
+                val peerId = nsdPeerId(info.serviceName)
 
                 addLog("Resolved IP of ${info.serviceName} to $host:$port")
                 resolvedPeers[peerId] = Pair(host, port)
@@ -629,7 +683,7 @@ class NsdChatManager(
                     isIncoming = false
                 )
                 repository.insertMessage(msg)
-                addLog("Broadcasting group message: \"$text\" to all peers...")
+                addLog("Broadcasting group message (${text.length} chars) to all peers...")
 
                 // 1. Send to all real resolved peers
                 val resolvedActivePeers = resolvedPeers.keys.toList()
@@ -894,12 +948,22 @@ class NsdChatManager(
 
     private suspend fun sendPacketToHost(host: String, port: Int, packet: SocketPacket): Boolean {
         return withContext(Dispatchers.IO) {
+            val line = packet.toJson()
+            if (line.toByteArray(Charsets.UTF_8).size > SocketPacket.MAX_FRAME_BYTES) {
+                addLog("Packet too large to send (limit ${SocketPacket.MAX_FRAME_BYTES / 1024} KiB).")
+                return@withContext false
+            }
             try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 3000) // 3-second connection timeout
-                val writer = PrintWriter(java.io.OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), true)
-                writer.println(packet.toJson())
-                socket.close()
+                // use {} closes the socket even when connect() or the write fails.
+                Socket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress(host, port), 3000) // 3-second connection timeout
+                    val writer = PrintWriter(java.io.OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), false)
+                    writer.print(line)
+                    writer.print('
+')
+                    writer.flush()
+                    if (writer.checkError()) throw java.io.IOException("Socket write failed")
+                }
                 true
             } catch (e: Exception) {
                 Log.e(tag, "Failed to send packet to $host:$port", e)
@@ -1118,69 +1182,15 @@ class NsdChatManager(
     private suspend fun pingHost(host: String, port: Int): Boolean {
         return withContext(Dispatchers.IO) {
             try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 1500) // 1.5-second timeout
-                socket.close()
+                Socket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress(host, port), 1500) // 1.5-second timeout
+                }
                 true
             } catch (e: Exception) {
                 false
             }
         }
     }
-}
 
-// Simple SocketPacket parser helper class
-class SocketPacket(
-    val type: String, // "KEY_EXCHANGE", "CHAT_MESSAGE", "RECEIPT"
-    val senderId: String,
-    val senderName: String,
-    val messageId: String = "",
-    val encryptedData: String = "",
-    val encryptedAesKey: String = "",
-    val iv: String = "",
-    val status: String = "", // "DELIVERED" or "READ"
-    val recipientId: String = "" // To support multi-hop relaying
-) {
-    fun toJson(): String {
-        val cleanName = senderName.replace("\"", "\\\"")
-        val cleanData = encryptedData.replace("\"", "\\\"")
-        val cleanKey = encryptedAesKey.replace("\"", "\\\"")
-        val cleanIv = iv.replace("\"", "\\\"")
-        return "{" +
-                "\"type\":\"$type\"," +
-                "\"senderId\":\"$senderId\"," +
-                "\"senderName\":\"$cleanName\"," +
-                "\"messageId\":\"$messageId\"," +
-                "\"encryptedData\":\"$cleanData\"," +
-                "\"encryptedAesKey\":\"$cleanKey\"," +
-                "\"iv\":\"$cleanIv\"," +
-                "\"status\":\"$status\"," +
-                "\"recipientId\":\"$recipientId\"" +
-                "}"
-    }
-
-    companion object {
-        fun fromJson(json: String): SocketPacket {
-            fun getVal(key: String): String {
-                val searchKey = "\"$key\":\""
-                val start = json.indexOf(searchKey)
-                if (start == -1) return ""
-                val valueStart = start + searchKey.length
-                val end = json.indexOf("\"", valueStart)
-                if (end == -1) return ""
-                return json.substring(valueStart, end)
-            }
-            return SocketPacket(
-                type = getVal("type"),
-                senderId = getVal("senderId"),
-                senderName = getVal("senderName"),
-                messageId = getVal("messageId"),
-                encryptedData = getVal("encryptedData"),
-                encryptedAesKey = getVal("encryptedAesKey"),
-                iv = getVal("iv"),
-                status = getVal("status"),
-                recipientId = getVal("recipientId")
-            )
-        }
-    }
+    private fun nsdPeerId(nsdServiceName: String): String = "peer_${nsdServiceName.hashCode()}"
 }
